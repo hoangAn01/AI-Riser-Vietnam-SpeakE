@@ -1,0 +1,6 @@
+{
+  "name": "SpeakE - AI English Speaking Practice",
+  "description": "An AI English-speaking companion for Vietnamese learners featuring real-time speech recognition, instant coaching, fluency and accuracy scoring, and gamified progress tracking.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
