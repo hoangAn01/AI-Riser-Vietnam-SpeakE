@@ -1,7 +1,7 @@
 import express from "express";
+import compression from "compression";
 import path from "path";
-import { createServer as createViteServer } from "vite";
-import { GoogleGenAI, Type } from "@google/genai";
+import type { GoogleGenAI } from "@google/genai";
 import dotenv from "dotenv";
 
 dotenv.config();
@@ -9,15 +9,18 @@ dotenv.config();
 const app = express();
 const PORT = 3000;
 
+app.use(compression());
 app.use(express.json({ limit: "5mb" }));
 
-// Lazy get Google GenAI client
-function getAIClient() {
+// Lazy get Google GenAI client. The SDK itself is also loaded on the first AI request
+// instead of at boot, so a cold-started server can answer the first page load sooner.
+async function getAIClient() {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new Error("GEMINI_API_KEY is not configured. Please add it to your environment secrets.");
   }
-  return new GoogleGenAI({
+  const { GoogleGenAI, Type } = await import("@google/genai");
+  const ai = new GoogleGenAI({
     apiKey,
     httpOptions: {
       headers: {
@@ -25,6 +28,7 @@ function getAIClient() {
       },
     },
   });
+  return { ai, Type };
 }
 
 // Valid models supported by the Gemini API
@@ -88,7 +92,7 @@ app.post("/api/chat", async (req, res) => {
       return res.status(400).json({ error: "userTranscript is required." });
     }
 
-    const ai = getAIClient();
+    const { ai, Type } = await getAIClient();
 
     const modePromptMap: Record<string, string> = {
       daily: "Casual daily conversation partner (like a friendly native English friend chatting over coffee). Keep answers conversational, natural, and asking 1 open follow-up question.",
@@ -259,7 +263,7 @@ app.post("/api/hint", async (req, res) => {
   try {
     const { lastAIMessage = "Hello, how are you today?", mode = "daily", difficulty = "medium", topic = "General Chat" } = req.body;
 
-    const ai = getAIClient();
+    const { ai, Type } = await getAIClient();
 
     const response = await generateWithFallback(ai, {
       contents: `The AI companion just said: "${lastAIMessage}"
@@ -309,7 +313,7 @@ For each option:
 app.post("/api/topic", async (req, res) => {
   try {
     const { mode = "daily", difficulty = "medium" } = req.body;
-    const ai = getAIClient();
+    const { ai, Type } = await getAIClient();
 
     const response = await generateWithFallback(ai, {
       contents: `Generate a fun, highly engaging speaking topic and opening starter for Mode: "${mode}" at Difficulty: "${difficulty}" for a Vietnamese learner.`,
@@ -341,7 +345,10 @@ app.post("/api/topic", async (req, res) => {
 
 // Vite middleware & Production static serving
 async function startServer() {
+  // `npm run build` hard-codes NODE_ENV as "production" in dist/server.cjs. That turns this branch
+  // off and removes the Vite import, so `npm start` always serves dist/, never the slow dev server.
   if (process.env.NODE_ENV !== "production") {
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
@@ -349,6 +356,8 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), "dist");
+    // Vite puts a content hash in these file names, so browsers can cache them for good.
+    app.use("/assets", express.static(path.join(distPath, "assets"), { immutable: true, maxAge: "1y" }));
     app.use(express.static(distPath));
     app.get("*", (_req, res) => {
       res.sendFile(path.join(distPath, "index.html"));
