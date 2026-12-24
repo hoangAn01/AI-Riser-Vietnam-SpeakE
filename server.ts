@@ -346,7 +346,7 @@ app.post("/api/topic", async (req, res) => {
 // Vite middleware & Production static serving
 async function startServer() {
   // `npm run build` hard-codes NODE_ENV as "production" in dist/server.cjs. That turns this branch
-  // off and removes the Vite import, so `npm start` always serves dist/, never the slow dev server.
+  // off and removes the Vite import, so `npm start` always serves dist/client/, never the slow dev server.
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
@@ -355,7 +355,9 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), "dist");
+    // Serve only the client build. dist/ itself also holds server.cjs and its source map,
+    // which must never be public.
+    const distPath = path.join(process.cwd(), "dist", "client");
     // Vite puts a content hash in these file names, so browsers can cache them for good.
     app.use("/assets", express.static(path.join(distPath, "assets"), { immutable: true, maxAge: "1y" }));
     app.use(express.static(distPath));
