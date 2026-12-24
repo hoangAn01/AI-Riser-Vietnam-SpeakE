@@ -1,16 +1,17 @@
-import express from "express";
+import express, { type ErrorRequestHandler, type Response } from "express";
 import compression from "compression";
 import path from "path";
 import type { GoogleGenAI } from "@google/genai";
 import dotenv from "dotenv";
 
-dotenv.config();
+// The README has developers put their key in .env.local. The first file that sets a variable wins.
+dotenv.config({ path: [".env.local", ".env"] });
 
 const app = express();
 const PORT = 3000;
 
 app.use(compression());
-app.use(express.json({ limit: "5mb" }));
+app.use(express.json());
 
 // Lazy get Google GenAI client. The SDK itself is also loaded on the first AI request
 // instead of at boot, so a cold-started server can answer the first page load sooner.
@@ -78,6 +79,32 @@ async function generateWithFallback(
   throw lastError || new Error("Failed to generate content with Gemini model.");
 }
 
+// Anyone can call these endpoints and what they send ends up in the Gemini prompt, so only known
+// modes and difficulty levels are let through.
+const MODES = ["daily", "interview", "toeic", "debate"];
+const DIFFICULTIES = ["easy", "medium", "hard"];
+const MAX_HISTORY = 20; // messages of context per turn; every one of them costs tokens
+
+function readPracticeOptions(body: any) {
+  return {
+    mode: MODES.includes(body.mode) ? (body.mode as string) : "daily",
+    difficulty: DIFFICULTIES.includes(body.difficulty) ? (body.difficulty as string) : "medium",
+    topic: String(body.topic || "General Chat").slice(0, 200),
+  };
+}
+
+// The learner reads this message, so Gemini's own error text (quota, project details) stays in the log.
+function sendAIError(res: Response, route: string, error: any) {
+  console.error(`Error in ${route}:`, error);
+  if (!process.env.GEMINI_API_KEY) {
+    return res.status(500).json({ error: "Máy chủ chưa được cài GEMINI_API_KEY nên chưa dùng được AI." });
+  }
+  if (error?.status === 429) {
+    return res.status(429).json({ error: "SpeakE đang có quá nhiều lượt dùng. Bạn chờ một lát rồi thử lại nhé." });
+  }
+  return res.status(500).json({ error: "SpeakE chưa trả lời được lúc này. Bạn thử lại sau giây lát nhé." });
+}
+
 // Health check endpoint
 app.get("/api/health", (_req, res) => {
   res.json({ status: "ok", timestamp: new Date().toISOString() });
@@ -86,7 +113,8 @@ app.get("/api/health", (_req, res) => {
 // Chat & Coaching Endpoint
 app.post("/api/chat", async (req, res) => {
   try {
-    const { messages = [], userTranscript, mode = "daily", difficulty = "medium", topic = "General Chat" } = req.body;
+    const { messages = [], userTranscript } = req.body;
+    const { mode, difficulty, topic } = readPracticeOptions(req.body);
 
     if (!userTranscript || typeof userTranscript !== "string") {
       return res.status(400).json({ error: "userTranscript is required." });
@@ -136,7 +164,7 @@ Your task is TWO-FOLD:
 
 Return strictly structured JSON matching the requested schema.`;
 
-    const chatContextHistory = messages.map((m: { role: string; text: string }) => `${m.role === "user" ? "Learner" : "SpeakE"}: ${m.text}`).join("\n");
+    const chatContextHistory = messages.slice(-MAX_HISTORY).map((m: { role: string; text: string }) => `${m.role === "user" ? "Learner" : "SpeakE"}: ${m.text}`).join("\n");
 
     const prompt = `CONVERSATION CONTEXT:
 ${chatContextHistory ? chatContextHistory : "(Start of conversation)"}
@@ -251,17 +279,15 @@ Analyze the learner's speech and reply as SpeakE. Return valid JSON.`;
     const data = JSON.parse(text);
     return res.json(data);
   } catch (error: any) {
-    console.error("Error in /api/chat:", error);
-    return res.status(500).json({
-      error: error.message || "Failed to generate conversation response.",
-    });
+    return sendAIError(res, "/api/chat", error);
   }
 });
 
 // Hint / Suggested Responses Endpoint
 app.post("/api/hint", async (req, res) => {
   try {
-    const { lastAIMessage = "Hello, how are you today?", mode = "daily", difficulty = "medium", topic = "General Chat" } = req.body;
+    const { lastAIMessage = "Hello, how are you today?" } = req.body;
+    const { mode, difficulty, topic } = readPracticeOptions(req.body);
 
     const { ai, Type } = await getAIClient();
 
@@ -304,15 +330,14 @@ For each option:
     if (!text) throw new Error("No response from Gemini API.");
     return res.json(JSON.parse(text));
   } catch (error: any) {
-    console.error("Error in /api/hint:", error);
-    return res.status(500).json({ error: error.message || "Failed to generate hints." });
+    return sendAIError(res, "/api/hint", error);
   }
 });
 
 // New Topic Generator Endpoint
 app.post("/api/topic", async (req, res) => {
   try {
-    const { mode = "daily", difficulty = "medium" } = req.body;
+    const { mode, difficulty } = readPracticeOptions(req.body);
     const { ai, Type } = await getAIClient();
 
     const response = await generateWithFallback(ai, {
@@ -326,7 +351,7 @@ app.post("/api/topic", async (req, res) => {
             topicTitle: { type: Type.STRING, description: "Short topic name in English e.g. Weekend Getaway, Tech Job Interview" },
             topicTitleVi: { type: Type.STRING, description: "Vietnamese title e.g. Kế hoạch nghỉ dưỡng cuối tuần" },
             scenarioVi: { type: Type.STRING, description: "Short Vietnamese context briefing for the learner" },
-            starterQuestion: { type: Type.STRING, description: "Initial opening question from SpeakPal in English" },
+            starterQuestion: { type: Type.STRING, description: "Initial opening question from SpeakE in English" },
             starterQuestionVi: { type: Type.STRING, description: "Vietnamese translation of starter question" },
           },
           required: ["topicTitle", "topicTitleVi", "scenarioVi", "starterQuestion", "starterQuestionVi"],
@@ -338,8 +363,7 @@ app.post("/api/topic", async (req, res) => {
     if (!text) throw new Error("No topic generated.");
     return res.json(JSON.parse(text));
   } catch (error: any) {
-    console.error("Error in /api/topic:", error);
-    return res.status(500).json({ error: error.message || "Failed to generate topic." });
+    return sendAIError(res, "/api/topic", error);
   }
 });
 
@@ -366,8 +390,17 @@ async function startServer() {
     });
   }
 
+  // Last stop for broken requests. Express would answer with a page that shows the stack trace.
+  const onRequestError: ErrorRequestHandler = (err, _req, res, next) => {
+    if (res.headersSent) return next(err);
+    const status = err.status || 500;
+    if (status >= 500) console.error("Request failed:", err);
+    res.status(status).json({ error: "Yêu cầu không hợp lệ." });
+  };
+  app.use(onRequestError);
+
   app.listen(PORT, "0.0.0.0", () => {
-    console.log(`SpeakPal Server running on http://0.0.0.0:${PORT}`);
+    console.log(`SpeakE Server running on http://0.0.0.0:${PORT}`);
   });
 }
 
