@@ -1,8 +1,10 @@
 // Web Speech API (SpeechSynthesis & SpeechRecognition) + Web Audio Effects
 
-export interface SpeechRecognitionResultWrapper {
-  transcript: string;
-  isFinal: boolean;
+export interface ListeningSession {
+  /** Finish: the browser hands over its last words, then onEnd gets the whole transcript. */
+  stop: () => void;
+  /** Throw away what was heard. No callback fires after this. */
+  cancel: () => void;
 }
 
 // Check Speech Recognition capability
@@ -14,26 +16,39 @@ export function isSpeechRecognitionSupported(): boolean {
   );
 }
 
-// Create Speech Recognition instance with robust mobile error suppression
-export function createSpeechRecognizer(
-  onResult: (transcript: string, isFinal: boolean) => void,
-  onError: (error: string) => void,
-  onEnd: () => void
-) {
-  if (!isSpeechRecognitionSupported()) {
-    onError("Trình duyệt không hỗ trợ Web Speech Recognition. Bạn có thể sử dụng chế độ nhập văn bản.");
-    return null;
+// `results` holds one segment per pause since the mic opened. Chrome on Android differs in two ways:
+// each new segment repeats the sentence so far, and early guesses stay in the list with confidence 0.
+function joinSegments(results: SpeechRecognitionResultList): string {
+  const isAndroid = /android/i.test(navigator.userAgent);
+  const segments: string[] = [];
+  for (let i = 0; i < results.length; i++) {
+    const { transcript, confidence } = results[i][0];
+    const text = transcript.trim();
+    const isOldGuess = isAndroid && confidence === 0 && i < results.length - 1;
+    if (!text || isOldGuess) continue;
+    const previous = segments[segments.length - 1];
+    const continuesPrevious = previous && `${text} `.toLowerCase().startsWith(`${previous} `.toLowerCase());
+    if (continuesPrevious) segments.pop();
+    segments.push(text);
   }
+  return segments.join(" ");
+}
 
+// Opens the microphone. onEnd fires once, whether the learner stopped or the browser did by itself
+// (iPhones do that after the first pause), with everything that was heard.
+export function startListening(handlers: {
+  onTranscript: (transcript: string) => void;
+  onError: (error: string) => void;
+  onEnd: (transcript: string) => void;
+}): ListeningSession {
   const SpeechRecognition =
     (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
   const recognition = new SpeechRecognition();
 
   // Detect iOS/Safari mobile which struggles with continuous mode
   const isIOS =
-    typeof navigator !== "undefined" &&
-    (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
-      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
+    /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 
   // On iOS, continuous recognition often fires 'aborted' prematurely. Set continuous false for iOS, true for desktop/Android
   recognition.continuous = !isIOS;
@@ -41,27 +56,19 @@ export function createSpeechRecognizer(
   recognition.lang = "en-US";
   recognition.maxAlternatives = 1;
 
-  let hasSpoken = false;
+  let transcript = "";
+  let isOver = false;
+
+  const finish = () => {
+    if (isOver) return;
+    isOver = true;
+    handlers.onEnd(transcript);
+  };
 
   recognition.onresult = (event: any) => {
-    let interimTranscript = "";
-    let finalTranscript = "";
-
-    for (let i = event.resultIndex; i < event.results.length; ++i) {
-      const item = event.results[i];
-      if (item.isFinal) {
-        finalTranscript += item[0].transcript;
-      } else {
-        interimTranscript += item[0].transcript;
-      }
-    }
-
-    const currentText = (finalTranscript || interimTranscript).trim();
-    const isFinal = Boolean(finalTranscript && !interimTranscript);
-    if (currentText) {
-      hasSpoken = true;
-      onResult(currentText, isFinal);
-    }
+    if (isOver) return;
+    transcript = joinSegments(event.results);
+    handlers.onTranscript(transcript);
   };
 
   recognition.onerror = (event: any) => {
@@ -69,29 +76,42 @@ export function createSpeechRecognizer(
     console.log("Speech recognition event (handled):", errType);
 
     // Suppress benign / expected lifecycle events on mobile & desktop
-    if (errType === "aborted" || errType === "no-speech") {
+    if (isOver || errType === "aborted" || errType === "no-speech") {
       // 'aborted' happens normally when user taps stop or switches mic context
       // 'no-speech' is normal silence
       return;
     }
 
     if (errType === "not-allowed" || errType === "permission-denied") {
-      onError("Quyền truy cập Microphone bị từ chối. Vui lòng cấp quyền micro trong cài đặt trình duyệt để nói.");
+      handlers.onError("Quyền truy cập Microphone bị từ chối. Vui lòng cấp quyền micro trong cài đặt trình duyệt để nói.");
     } else if (errType === "audio-capture") {
-      onError("Không tìm thấy micro hoặc micro đang bị ứng dụng khác sử dụng.");
+      handlers.onError("Không tìm thấy micro hoặc micro đang bị ứng dụng khác sử dụng.");
     } else if (errType === "network") {
-      onError("Lỗi kết nối mạng khi nhận diện giọng nói. Bạn có thể thử lại hoặc dùng chế độ gõ phím.");
+      handlers.onError("Lỗi kết nối mạng khi nhận diện giọng nói. Bạn có thể thử lại hoặc dùng chế độ gõ phím.");
     } else {
-      // Only report genuine fatal errors
       console.warn("Unhandled recognition error:", errType);
+      handlers.onError("Trình duyệt này chưa nhận diện được giọng nói. Bạn hãy dùng tính năng 'Gõ phím' ở góc dưới.");
     }
   };
 
-  recognition.onend = () => {
-    onEnd();
-  };
+  recognition.onend = finish;
+  recognition.start();
 
-  return recognition;
+  return {
+    stop: () => {
+      // The last words can take a second or two to arrive, and some browsers never report the end.
+      setTimeout(() => {
+        if (isOver) return;
+        finish();
+        recognition.abort();
+      }, 2500);
+      recognition.stop();
+    },
+    cancel: () => {
+      isOver = true;
+      recognition.abort();
+    },
+  };
 }
 
 // Web Speech Synthesis (TTS)

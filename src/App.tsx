@@ -16,6 +16,7 @@ import {
   TopicScenario,
   HintOption,
   VoiceSettings,
+  TurnFeedback,
 } from "./types";
 import {
   loadUserStats,
@@ -25,7 +26,8 @@ import {
   saveSettings,
 } from "./utils/storage";
 import {
-  createSpeechRecognizer,
+  ListeningSession,
+  startListening,
   isSpeechRecognitionSupported,
   speakText,
   stopSpeaking,
@@ -33,7 +35,8 @@ import {
   playMicStartBeep,
   playLevelUpFanfare,
 } from "./utils/audio";
-import { AlertCircle, Sparkles, Volume2 } from "lucide-react";
+import { postJson } from "./utils/api";
+import { AlertCircle, Sparkles } from "lucide-react";
 
 const DEFAULT_TOPICS: Record<PracticeMode, TopicScenario> = {
   daily: {
@@ -66,6 +69,15 @@ const DEFAULT_TOPICS: Record<PracticeMode, TopicScenario> = {
   },
 };
 
+// What /api/chat answers: the AI's reply plus its feedback on what the learner said
+interface ChatResponse extends Partial<TurnFeedback> {
+  reply: string;
+  replyTranslation: string;
+}
+
+// How much of the conversation the AI gets to see. Keeps long sessions fast.
+const MAX_HISTORY = 20;
+
 export default function App() {
   const [mode, setMode] = useState<PracticeMode>("daily");
   const [difficulty, setDifficulty] = useState<DifficultyLevel>("medium");
@@ -74,7 +86,8 @@ export default function App() {
   const [userStats, setUserStats] = useState<UserStats>(loadUserStats);
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>(loadSettings);
 
-  const [isListening, setIsListening] = useState(false);
+  // "finishing": the learner tapped stop and the browser is settling on the last words
+  const [micState, setMicState] = useState<"off" | "listening" | "finishing">("off");
   const [isProcessing, setIsProcessing] = useState(false);
   const [isPlayingAudioId, setIsPlayingAudioId] = useState<string | null>(null);
   const [liveTranscript, setLiveTranscript] = useState("");
@@ -89,7 +102,9 @@ export default function App() {
   const [hints, setHints] = useState<HintOption[]>([]);
   const [isTopicLoading, setIsTopicLoading] = useState(false);
 
-  const recognitionRef = useRef<any>(null);
+  const listeningRef = useRef<ListeningSession | null>(null);
+  const chatRequestRef = useRef<AbortController | null>(null);
+  const topicRequestRef = useRef<AbortController | null>(null);
   const chatBottomRef = useRef<HTMLDivElement | null>(null);
 
   const isMicSupported = isSpeechRecognitionSupported();
@@ -107,6 +122,15 @@ export default function App() {
 
   // Initial starter message when starting or changing mode
   const initTopicConversation = (newTopic: TopicScenario) => {
+    // Whatever is still running belongs to the previous conversation
+    listeningRef.current?.cancel();
+    chatRequestRef.current?.abort();
+    topicRequestRef.current?.abort();
+    setMicState("off");
+    setIsProcessing(false);
+    setIsTopicLoading(false);
+    setErrorMessage(null);
+
     setTopic(newTopic);
     const initialMsg: ChatMessage = {
       id: `ai-start-${Date.now()}`,
@@ -161,52 +185,35 @@ export default function App() {
     try {
       playMicStartBeep();
 
-      const recognizer = createSpeechRecognizer(
-        (transcript, isFinal) => {
-          setLiveTranscript(transcript);
+      listeningRef.current = startListening({
+        onTranscript: setLiveTranscript,
+        onError: setErrorMessage,
+        onEnd: (transcript) => {
+          setMicState("off");
+          sendSpeechRef.current(transcript);
         },
-        (err) => {
-          setErrorMessage(err);
-          setIsListening(false);
-        },
-        () => {
-          // On recognition end
-          setIsListening(false);
-        }
-      );
-
-      if (recognizer) {
-        recognitionRef.current = recognizer;
-        recognizer.start();
-        setIsListening(true);
-      }
+      });
+      setMicState("listening");
     } catch (e: any) {
       console.error("Error starting speech recognition:", e);
       setErrorMessage("Không thể khởi động micro. Vui lòng kiểm tra quyền truy cập micro trong trình duyệt.");
-      setIsListening(false);
+      setMicState("off");
     }
   };
 
+  // The speech is sent from onEnd above, once the browser has settled on the final wording
   const handleStopListening = () => {
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.stop();
-      } catch (e) {
-        console.warn("Recognition stop error:", e);
-      }
-      recognitionRef.current = null;
-    }
-    setIsListening(false);
-
-    if (liveTranscript.trim()) {
-      handleSendUserSpeech(liveTranscript.trim());
-    }
+    setMicState("finishing");
+    listeningRef.current?.stop();
   };
 
   // Process User's Spoken Input / Typed Text
   const handleSendUserSpeech = async (spokenText: string) => {
     if (!spokenText.trim() || isProcessing) return;
 
+    // Typed text can be sent while the mic is still open; close it so that it does not hear the AI's voice
+    listeningRef.current?.cancel();
+    setMicState("off");
     setLiveTranscript("");
     setIsProcessing(true);
     setErrorMessage(null);
@@ -220,28 +227,25 @@ export default function App() {
       timestamp: Date.now(),
     };
 
-    const newHistory = [...messages, userMsg];
-    setMessages(newHistory);
+    // A failed turn never reached the AI. Drop it, so that retrying does not repeat it.
+    const history = messages.filter((m) => !m.failed);
+    setMessages([...history, userMsg]);
+
+    const request = new AbortController();
+    chatRequestRef.current = request;
 
     try {
-      const response = await fetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          messages: messages.map((m) => ({ role: m.role, text: m.text })),
+      const data = await postJson<ChatResponse>(
+        "/api/chat",
+        {
+          messages: history.slice(-MAX_HISTORY).map((m) => ({ role: m.role, text: m.text })),
           userTranscript: spokenText,
           mode,
           difficulty,
           topic: topic ? topic.topicTitle : "General Chat",
-        }),
-      });
-
-      if (!response.ok) {
-        const errData = await response.json().catch(() => ({}));
-        throw new Error(errData.error || `Server error (${response.status})`);
-      }
-
-      const data = await response.json();
+        },
+        request.signal
+      );
 
       // Attach feedback to user message
       const updatedUserMsg: ChatMessage = {
@@ -279,8 +283,8 @@ export default function App() {
       const wordsCount = spokenText.trim().split(/\s+/).length;
       const { updatedStats, leveledUp } = recordCompletedTurn(
         userStats,
-        data.scoring?.accuracyScore || 85,
-        data.scoring?.fluencyScore || 85,
+        data.scoring?.accuracyScore ?? 85,
+        data.scoring?.fluencyScore ?? 85,
         wordsCount
       );
       setUserStats(updatedStats);
@@ -297,38 +301,37 @@ export default function App() {
         handlePlayVoice(data.reply, aiMsg.id);
       }
     } catch (err: any) {
+      if (request.signal.aborted) return; // the learner has moved on to another conversation
       console.error("Chat error:", err);
-      setErrorMessage(
-        err.message || "Không thể kết nối với SpeakE AI. Vui lòng thử lại sau giây lát."
-      );
+      setErrorMessage(err.message);
+      setMessages((prev) => prev.map((m) => (m.id === tempUserMsgId ? { ...m, failed: true } : m)));
     } finally {
-      setIsProcessing(false);
+      if (chatRequestRef.current === request) setIsProcessing(false);
     }
   };
 
+  // Listening outlives the render it started in, so its onEnd goes through a ref to the current handler
+  const sendSpeechRef = useRef(handleSendUserSpeech);
+  sendSpeechRef.current = handleSendUserSpeech;
+
   // Request Topic Generator
   const handleRequestNewTopic = async () => {
+    topicRequestRef.current?.abort();
+    const request = new AbortController();
+    topicRequestRef.current = request;
+
     setIsTopicLoading(true);
     setErrorMessage(null);
     stopSpeaking();
     setIsPlayingAudioId(null);
 
     try {
-      const response = await fetch("/api/topic", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode, difficulty }),
-      });
-
-      if (!response.ok) throw new Error("Failed to load new topic");
-      const newTopicData: TopicScenario = await response.json();
-      initTopicConversation(newTopicData);
+      const newTopic = await postJson<TopicScenario>("/api/topic", { mode, difficulty }, request.signal);
+      initTopicConversation(newTopic);
     } catch (e: any) {
+      if (request.signal.aborted) return; // another topic or mode was picked meanwhile
       console.warn("Topic load error:", e);
-      // Fallback topic
-      const defaultTopic = DEFAULT_TOPICS[mode];
-      initTopicConversation(defaultTopic);
-    } finally {
+      setErrorMessage("Chưa tạo được chủ đề mới. Bạn cứ tiếp tục cuộc trò chuyện này và thử đổi đề lại sau nhé.");
       setIsTopicLoading(false);
     }
   };
@@ -345,19 +348,12 @@ export default function App() {
         .slice(-1)[0]?.text || topic?.starterQuestion || "Hello!";
 
     try {
-      const response = await fetch("/api/hint", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          lastAIMessage,
-          mode,
-          difficulty,
-          topic: topic?.topicTitle || "General",
-        }),
+      const data = await postJson<{ hints?: HintOption[] }>("/api/hint", {
+        lastAIMessage,
+        mode,
+        difficulty,
+        topic: topic?.topicTitle || "General",
       });
-
-      if (!response.ok) throw new Error("Could not fetch hints");
-      const data = await response.json();
       setHints(data.hints || []);
     } catch (e: any) {
       console.warn("Hint error:", e);
@@ -484,6 +480,7 @@ export default function App() {
                 message={msg}
                 isPlayingAudio={isPlayingAudioId === msg.id}
                 onPlayVoice={handlePlayVoice}
+                onRetry={handleSendUserSpeech}
                 speechRate={voiceSettings.speechRate}
               />
             ))}
@@ -501,8 +498,8 @@ export default function App() {
 
           {/* Fixed Bottom Voice & Action Controls */}
           <VoiceControls
-            isListening={isListening}
-            isProcessing={isProcessing}
+            isListening={micState === "listening"}
+            isProcessing={isProcessing || micState === "finishing"}
             isPlayingAudio={isPlayingAudioId !== null}
             liveTranscript={liveTranscript}
             onStartListening={handleStartListening}
