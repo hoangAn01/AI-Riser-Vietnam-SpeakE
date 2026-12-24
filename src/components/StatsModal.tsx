@@ -28,7 +28,7 @@ export const StatsModal: React.FC<StatsModalProps> = ({ isOpen, stats, onClose }
   const dailyProgress = Math.min(100, Math.round((stats.turnsCompletedToday / stats.dailyGoal) * 100));
 
   const BADGES = [
-    { title: "First Step", desc: "Nói lượt đầu tiên", unlocked: stats.totalXp >= 20, icon: "🌱" },
+    { title: "First Step", desc: "Nói lượt đầu tiên", unlocked: stats.totalTurnsCompleted >= 1, icon: "🌱" },
     { title: "3-Day Streak", desc: "Luyện tập 3 ngày liền", unlocked: stats.streakDays >= 3, icon: "🔥" },
     { title: "Fluent Voice", desc: "Đạt độ lưu loát > 85", unlocked: avgFluency >= 85, icon: "⚡" },
     { title: "Word Master", desc: "Nói trên 100 từ tiếng Anh", unlocked: stats.totalWordsSpoken >= 100, icon: "👑" },
@@ -124,11 +124,11 @@ export const StatsModal: React.FC<StatsModalProps> = ({ isOpen, stats, onClose }
             <div className="grid grid-cols-2 gap-3">
               <div className="bg-slate-900/60 p-3 rounded-xl border border-slate-800 text-center">
                 <span className="text-xs text-slate-400 block mb-1">Độ chính xác (Accuracy)</span>
-                <span className="text-2xl font-heading font-bold text-indigo-300">{avgAccuracy}%</span>
+                <span className="text-2xl font-heading font-bold text-indigo-300">{stats.accuracyScores.length > 0 ? `${avgAccuracy}%` : "–"}</span>
               </div>
               <div className="bg-slate-900/60 p-3 rounded-xl border border-slate-800 text-center">
                 <span className="text-xs text-slate-400 block mb-1">Độ trôi chảy (Fluency)</span>
-                <span className="text-2xl font-heading font-bold text-cyan-300">{avgFluency}%</span>
+                <span className="text-2xl font-heading font-bold text-cyan-300">{stats.fluencyScores.length > 0 ? `${avgFluency}%` : "–"}</span>
               </div>
             </div>
             <div className="mt-3 text-center text-xs text-slate-400">

@@ -51,6 +51,7 @@ export interface UserStats {
   level: number;
   levelTitle: string;
   totalWordsSpoken: number;
+  totalTurnsCompleted: number;
 }
 
 export interface HintOption {
