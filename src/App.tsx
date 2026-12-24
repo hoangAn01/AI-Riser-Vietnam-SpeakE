@@ -414,9 +414,9 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 flex justify-center text-slate-100 selection:bg-cyan-500 selection:text-white">
+    <div className="min-h-dvh bg-slate-950 flex justify-center text-slate-100 selection:bg-cyan-500 selection:text-white">
       {/* Responsive Container: Fluid on Mobile, Balanced Multi-Column Workspace on PC */}
-      <div className="w-full max-w-7xl h-screen flex flex-row overflow-hidden shadow-2xl bg-slate-900 border-x border-slate-800">
+      <div className="w-full max-w-7xl h-dvh flex flex-row overflow-hidden shadow-2xl bg-slate-900 border-x border-slate-800">
         {/* PC Left Sidebar */}
         <DesktopSidebar
           mode={mode}
