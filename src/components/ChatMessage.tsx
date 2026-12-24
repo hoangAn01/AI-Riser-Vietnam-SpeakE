@@ -1,13 +1,14 @@
 import React, { useState } from "react";
-import { Volume2, VolumeX, Sparkles, CheckCircle2, ChevronDown, ChevronUp, Copy, Check, BookOpen, Mic2, AlertCircle } from "lucide-react";
+import { Volume2, Sparkles, CheckCircle2, ChevronDown, ChevronUp, Copy, Check, BookOpen, Mic2, AlertCircle, RefreshCw } from "lucide-react";
 import { ChatMessage as ChatMessageType } from "../types";
-import { speakText, stopSpeaking } from "../utils/audio";
+import { speakText } from "../utils/audio";
 import { PronunciationHighlightedText } from "./PronunciationHighlightedText";
 
 interface ChatMessageProps {
   message: ChatMessageType;
   isPlayingAudio: boolean;
   onPlayVoice: (text: string, id: string) => void;
+  onRetry: (text: string) => void;
   speechRate: number;
 }
 
@@ -15,6 +16,7 @@ export const ChatMessageItem: React.FC<ChatMessageProps> = ({
   message,
   isPlayingAudio,
   onPlayVoice,
+  onRetry,
   speechRate,
 }) => {
   const isAI = message.role === "assistant";
@@ -116,6 +118,17 @@ export const ChatMessageItem: React.FC<ChatMessageProps> = ({
           </div>
         </div>
       </div>
+
+      {message.failed && (
+        <button
+          type="button"
+          onClick={() => onRetry(message.text)}
+          className="mt-1.5 flex items-center gap-1.5 text-xs font-semibold text-rose-300 hover:text-white cursor-pointer"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+          <span>Chưa gửi được. Bấm để thử lại</span>
+        </button>
+      )}
 
       {/* Turn Feedback & Coaching Card */}
       {message.feedback && (

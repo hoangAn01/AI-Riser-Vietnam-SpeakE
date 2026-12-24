@@ -37,6 +37,7 @@ export interface ChatMessage {
   translation?: string;
   timestamp: number;
   feedback?: TurnFeedback;
+  failed?: boolean; // the AI never answered this turn
   audioDuration?: number;
 }
 
@@ -51,6 +52,7 @@ export interface UserStats {
   level: number;
   levelTitle: string;
   totalWordsSpoken: number;
+  totalTurnsCompleted: number;
 }
 
 export interface HintOption {

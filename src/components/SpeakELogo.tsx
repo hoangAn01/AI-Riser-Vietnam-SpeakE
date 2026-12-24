@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import appIconSrc from "../assets/images/speake_app_icon_1788053170708.jpg";
+import appIconSrc from "../assets/images/speake_app_icon_192.webp";
 
 interface SpeakELogoProps {
   size?: "sm" | "md" | "lg" | "xl";
